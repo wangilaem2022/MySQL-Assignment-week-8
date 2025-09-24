@@ -1,0 +1,305 @@
+-- clinic_booking_system.sql
+-- Clinic Booking System: full relational schema for MySQL (InnoDB, utf8mb4)
+
+-- 1) Create database and set character set / collation
+CREATE DATABASE IF NOT EXISTS MedHealthTechclinic_db
+CHARACTER SET = 'utf8mb4'
+COLLATE = 'utf8mb4_unicode_ci';
+USE MedHealthTechclinic_db;
+
+-- 2) Common settings
+SET @@foreign_key_checks = 1;
+
+-- 3) Users table (authentication / common user info)
+CREATE TABLE users (
+    user_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login TIMESTAMP NULL DEFAULT NULL,
+    role ENUM('admin','reception','doctor','patient','nurse','billing') NOT NULL DEFAULT 'patient',
+    -- soft delete flag
+    is_active TINYINT(1) NOT NULL DEFAULT 1
+) ENGINE=InnoDB;
+
+-- 4) Patients table (one-to-one with users: user may be null for guest patients)
+CREATE TABLE patients (
+    patient_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NULL UNIQUE, -- one-to-one link to users (if patient has an account)
+    first_name VARCHAR(100) NOT NULL,
+    last_name VARCHAR(100) NOT NULL,
+    date_of_birth DATE NULL,
+    gender ENUM('male','female') NOT NULL,
+    phone VARCHAR(30) NULL,
+    email VARCHAR(255) NULL,
+    national_id VARCHAR(100) NULL UNIQUE,
+    birth_cert_id VARCHAR(100) NULL UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_patients_user FOREIGN KEY (user_id) REFERENCES users(user_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 5) Doctors table (one-to-one with users)
+CREATE TABLE doctors (
+    doctor_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL UNIQUE, -- each doctor must have a user account
+    title VARCHAR(20) NULL, -- e.g., Dr., Prof.
+    first_name VARCHAR(100) NOT NULL,
+    last_name VARCHAR(100) NOT NULL,
+    medical_registration_no VARCHAR(100) NOT NULL UNIQUE,
+    phone VARCHAR(30) NULL,
+    bio TEXT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_doctors_user FOREIGN KEY (user_id) REFERENCES users(user_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 6) Specialties table (Many-to-Many with doctors)
+CREATE TABLE specialties (
+    specialty_id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(150) NOT NULL UNIQUE,
+    description TEXT NULL
+) ENGINE=InnoDB;
+
+-- 7) Junction table doctor_specialties (doctor <-> specialty) (Many-to-Many)
+CREATE TABLE doctor_specialties (
+    doctor_id BIGINT UNSIGNED NOT NULL,
+    specialty_id INT UNSIGNED NOT NULL,
+    primary_specialty TINYINT(1) NOT NULL DEFAULT 0,
+    added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (doctor_id, specialty_id),
+    CONSTRAINT fk_ds_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(doctor_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_ds_specialty FOREIGN KEY (specialty_id) REFERENCES specialties(specialty_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 8) Clinic Locations (if multiple branches)
+CREATE TABLE clinics (
+    clinic_id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(200) NOT NULL,
+    address TEXT NULL,
+    phone VARCHAR(50) NULL,
+    city VARCHAR(100) NULL,
+    country VARCHAR(100) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- 9) Rooms (rooms belong to a clinic) - one-to-many clinic -> rooms
+CREATE TABLE rooms (
+    room_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    clinic_id INT UNSIGNED NOT NULL,
+    code VARCHAR(50) NOT NULL, -- e.g., "R-101"
+    name VARCHAR(150) NULL,
+    type ENUM('consultation','surgery','lab','imaging','other') DEFAULT 'consultation',
+    capacity INT UNSIGNED DEFAULT 1,
+    CONSTRAINT fk_rooms_clinic FOREIGN KEY (clinic_id) REFERENCES clinics(clinic_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+    UNIQUE KEY uq_clinic_roomcode (clinic_id, code)
+) ENGINE=InnoDB;
+
+-- 10) Appointment statuses (lookup)
+CREATE TABLE appointment_statuses (
+    status_id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(30) NOT NULL UNIQUE, -- e.g., scheduled, cancelled
+    label VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+-- Preload some common statuses (optional)
+INSERT INTO appointment_statuses (status_id, code, label)
+VALUES
+    (1, 'scheduled', 'Scheduled'),
+    (2, 'checked_in', 'Checked In'),
+    (3, 'completed', 'Completed'),
+    (4, 'cancelled', 'Cancelled'),
+    (5, 'no_show', 'No-Show')
+ON DUPLICATE KEY UPDATE code=VALUES(code);
+
+-- 11) Appointments
+-- One-to-many: patient -> appointments
+-- One-to-many: doctor -> appointments
+-- One-to-many: room -> appointments (optional)
+CREATE TABLE appointments (
+    appointment_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    clinic_id INT UNSIGNED NOT NULL,
+    patient_id BIGINT UNSIGNED NOT NULL,
+    doctor_id BIGINT UNSIGNED NOT NULL,
+    room_id BIGINT UNSIGNED NULL,
+    status_id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    -- scheduled time window
+    start_datetime DATETIME NOT NULL,
+    end_datetime DATETIME NOT NULL,
+    reason VARCHAR(255) NULL,
+    created_by BIGINT UNSIGNED NULL, -- user who created booking (receptionist)
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_appointments_clinic FOREIGN KEY (clinic_id) REFERENCES clinics(clinic_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT fk_appointments_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_appointments_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(doctor_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT fk_appointments_room FOREIGN KEY (room_id) REFERENCES rooms(room_id)
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT fk_appointments_status FOREIGN KEY (status_id) REFERENCES appointment_statuses(status_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT fk_appointments_createdby FOREIGN KEY (created_by) REFERENCES users(user_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 12) Prevent double-booking: unique constraint on doctor + overlapping times cannot be fully enforced by UNIQUE;
+-- but we add a practical enforcement: prevent same doctor having two appointments that start at same exact time.
+ALTER TABLE appointments
+    ADD UNIQUE KEY uq_doctor_start (doctor_id, start_datetime);
+
+-- For stronger overlapping prevention, one would use application logic or triggers (example trigger provided below).
+
+-- 13) Appointment notes (one-to-many)
+CREATE TABLE appointment_notes (
+    note_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    appointment_id BIGINT UNSIGNED NOT NULL,
+    author_user_id BIGINT UNSIGNED NULL,
+    note TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_notes_appointment FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_notes_author FOREIGN KEY (author_user_id) REFERENCES users(user_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 14) Payments (one-to-many: appointment -> payments)
+CREATE TABLE payments (
+    payment_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    appointment_id BIGINT UNSIGNED NULL,
+    patient_id BIGINT UNSIGNED NOT NULL,
+    amount DECIMAL(12,2) NOT NULL CHECK (amount >= 0),
+    currency VARCHAR(10) NOT NULL DEFAULT 'KES',
+    method ENUM('cash','card','insurance','transfer','other') NOT NULL DEFAULT 'cash',
+    status ENUM('pending','completed','failed','refunded') NOT NULL DEFAULT 'pending',
+    transaction_ref VARCHAR(255) NULL,
+    paid_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_payments_appointment FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id)
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT fk_payments_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 15) Prescriptions (one-to-many: appointment -> prescriptions)
+CREATE TABLE prescriptions (
+    prescription_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    appointment_id BIGINT UNSIGNED NOT NULL,
+    prescribed_by BIGINT UNSIGNED NOT NULL, -- doctor.user_id or user id of prescriber
+    medication TEXT NOT NULL,
+    directions TEXT NULL,
+    issued_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_prescriptions_appointment FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_prescriptions_prescribedby FOREIGN KEY (prescribed_by) REFERENCES users(user_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 16) Medical records (longitudinal - one-to-many patient -> records)
+CREATE TABLE medical_records (
+    record_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    patient_id BIGINT UNSIGNED NOT NULL,
+    created_by BIGINT UNSIGNED NULL,
+    visit_date DATE NOT NULL,
+    summary TEXT NULL,
+    details MEDIUMTEXT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_records_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_records_createdby FOREIGN KEY (created_by) REFERENCES users(user_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 17) Doctor availability slots (Many-to-Many concept via slots) - optional but helpful
+CREATE TABLE doctor_availability (
+    slot_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    doctor_id BIGINT UNSIGNED NOT NULL,
+    clinic_id INT UNSIGNED NOT NULL,
+    day_of_week TINYINT UNSIGNED NOT NULL CHECK (day_of_week BETWEEN 0 AND 6), -- 0=Sunday ... 6=Saturday
+    start_time TIME NOT NULL,
+    end_time TIME NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    CONSTRAINT fk_avail_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(doctor_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_avail_clinic FOREIGN KEY (clinic_id) REFERENCES clinics(clinic_id)
+        ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- 18) Indexes for common queries
+CREATE INDEX idx_appointments_patient ON appointments (patient_id);
+CREATE INDEX idx_appointments_doctor ON appointments (doctor_id);
+CREATE INDEX idx_appointments_clinic_start ON appointments (clinic_id, start_datetime);
+CREATE INDEX idx_medrecords_patient_visit ON medical_records (patient_id, visit_date);
+
+-- 19) Trigger example: prevent overlapping appointments for the same doctor
+-- Note: MySQL triggers can't easily check complex overlaps robustly for high concurrency; application-level checks plus DB locks are recommended.
+DROP TRIGGER IF EXISTS trg_appointments_no_overlap;
+DELIMITER $$
+CREATE TRIGGER trg_appointments_no_overlap
+BEFORE INSERT ON appointments
+FOR EACH ROW
+BEGIN
+    -- Simple overlap prevention: disallow any existing appointment for same doctor where times overlap
+    IF EXISTS (
+        SELECT 1 FROM appointments a
+        WHERE a.doctor_id = NEW.doctor_id
+          AND a.appointment_id <> COALESCE(NEW.appointment_id, 0)
+          AND NOT (NEW.end_datetime <= a.start_datetime OR NEW.start_datetime >= a.end_datetime)
+    ) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Appointment overlaps with an existing appointment for this doctor.';
+    END IF;
+END$$
+DELIMITER ;
+
+-- 20) Sample view: upcoming appointments for a clinic (convenience)
+DROP VIEW IF EXISTS vw_upcoming_appointments;
+CREATE VIEW vw_upcoming_appointments AS
+SELECT
+    ap.appointment_id,
+    ap.clinic_id,
+    c.name AS clinic_name,
+    ap.patient_id,
+    CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
+    ap.doctor_id,
+    CONCAT(d.first_name, ' ', d.last_name) AS doctor_name,
+    ap.room_id,
+    ap.start_datetime,
+    ap.end_datetime,
+    s.code AS status_code,
+    s.label AS status_label
+FROM appointments ap
+JOIN clinics c ON ap.clinic_id = c.clinic_id
+JOIN patients p ON ap.patient_id = p.patient_id
+JOIN doctors d ON ap.doctor_id = d.doctor_id
+JOIN appointment_statuses s ON ap.status_id = s.status_id
+WHERE ap.start_datetime >= NOW();
+
+-- 21) Example of a stored procedure to create appointment (basic wrapped logic)
+DROP PROCEDURE IF EXISTS sp_create_appointment;
+DELIMITER $$
+CREATE PROCEDURE sp_create_appointment(
+    IN p_clinic_id INT,
+    IN p_patient_id BIGINT,
+    IN p_doctor_id BIGINT,
+    IN p_room_id BIGINT,
+    IN p_start DATETIME,
+    IN p_end DATETIME,
+    IN p_reason VARCHAR(255),
+    IN p_created_by BIGINT
+)
+BEGIN
+    -- Basic checks could be added here; rely on trigger for overlap prevention
+    INSERT INTO appointments (clinic_id, patient_id, doctor_id, room_id, start_datetime, end_datetime, reason, created_by)
+    VALUES (p_clinic_id, p_patient_id, p_doctor_id, p_room_id, p_start, p_end, p_reason, p_created_by);
+END$$
+DELIMITER ;
+
+-- 22) Final notes: ensure default timezone and other server settings are appropriate.
+
+-- EOF
